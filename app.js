@@ -57,7 +57,9 @@ function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, ch => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[ch])
 }
 
-function setStatus(text, error = false) {
+let showingInstallHint = false
+function setStatus(text, error = false, installHint = false) {
+  showingInstallHint = installHint
   els.status.textContent = text
   els.status.dataset.error = String(error)
 }
@@ -378,7 +380,7 @@ function renderDetail() {
         { key: "connectors", label: "连接器", rows: capSource.connectors || [] },
       ].filter(item => item.rows.length > 0)
     : []
-  const tab = detail.tab === "install" || capTabs.some(item => item.key === detail.tab) ? detail.tab : "overview"
+  const tab = detail.tab === "overview" || capTabs.some(item => item.key === detail.tab) ? detail.tab : "install"
 
   const capRowHtml = row => `<div class="cap-row"><span class="cap-name">${esc(row.name)}</span>${row.kind ? `<span class="cap-tag">${esc(row.kind)}</span>` : ""}${row.description ? `<p class="cap-desc">${esc(row.description)}</p>` : ""}</div>`
 
@@ -436,8 +438,8 @@ function renderDetail() {
     <div class="dactions">${installed && installed.status === "ok" ? toggleSwitch(installed) : ""}${detailInstallControl(plugin)}</div>
   </header>
   <nav class="dtabs" role="tablist" aria-label="插件详情视图">
-    <button role="tab" data-act="detailtab" data-tab="overview" class="${tab === "overview" ? "active" : ""}">概览</button>
     <button role="tab" data-act="detailtab" data-tab="install" class="${tab === "install" ? "active" : ""}">安装与来源</button>
+    <button role="tab" data-act="detailtab" data-tab="overview" class="${tab === "overview" ? "active" : ""}">概览</button>
     ${capTabs.map(item => `<button role="tab" data-act="detailtab" data-tab="${item.key}" class="${tab === item.key ? "active" : ""}">${item.label} · ${item.rows.length}</button>`).join("")}
   </nav>
   <div class="dbody">
@@ -473,7 +475,7 @@ function manageRow(source) {
 function addModalHtml() {
   const env = snapshot.environment || {}
   const notes = []
-  if (!env.gitVersion) notes.push("未检测到 Git：仅本地目录市场可用")
+  if (!env.gitVersion) notes.push("未检测到 Git，将自动下载公开 GitHub 仓库的归档。也可选择本地目录。")
   if (!env.configDirExists) notes.push(`未找到 Qoder 配置目录（${env.configDir || "未知"}），安装功能不可用`)
   if (env.settingsParseError) notes.push("settings.json 解析异常：自动启用 / 停用会被跳过")
   return `
@@ -487,7 +489,7 @@ function addModalHtml() {
       <label class="field">市场地址
         <input id="marketUrl" type="text" required placeholder="owner/repo、Git 仓库地址或本地目录">
       </label>
-      <p class="meta">支持 GitHub（owner/repo）、任意 Git 仓库地址，或包含 .claude-plugin/marketplace.json 的本地目录。</p>
+      <p class="meta">支持 GitHub（owner/repo）、安装 Git 后可使用其他 Git 地址，或包含 .claude-plugin/marketplace.json 的本地目录。</p>
       ${notes.length ? `<p class="meta">${notes.map(esc).join("<br>")}</p>` : ""}
     </div>
     <div class="modal-actions">
@@ -583,7 +585,7 @@ async function act(key, toolName, args, options = {}) {
     if (result?.isError) throw new Error(result.content?.[0]?.text || "操作失败")
     applySnapshot(result?.structuredContent)
     render()
-    setStatus(options.success || "已完成")
+    setStatus(options.success || "已完成", false, toolName === "plugin_install")
     return true
   } catch (error) {
     if (!closed) setStatus(error.message, true)
@@ -600,7 +602,7 @@ async function loadSnapshot(retries = 0) {
     if (closed) return
     applySnapshot(result?.structuredContent)
     render()
-    setStatus("已同步市场数据")
+    if (!showingInstallHint) setStatus("已同步市场数据")
   } catch (error) {
     if (closed) return
     if (retries > 0) setTimeout(() => { if (!closed && !snapshot) void loadSnapshot(retries - 1) }, 1200)
@@ -624,7 +626,7 @@ const actions = {
     render()
   },
   open(button) {
-    detail = { sourceId: button.dataset.source || "", name: button.dataset.plugin, tab: "overview" }
+    detail = { sourceId: button.dataset.source || "", name: button.dataset.plugin, tab: "install" }
     render()
   },
   detailtab(button) {
@@ -664,7 +666,7 @@ const actions = {
     }, {
       timeout: 240000,
       progress: "正在安装插件…",
-      success: "安装完成。如插件未生效，请在扩展视图中重新加载或重启 Qoder。",
+      success: "安装完成。插件可能需要重启才能生效，请在扩展中停用后重新启用该插件。",
     })
   },
   uninstall(button) {
@@ -771,7 +773,7 @@ document.addEventListener("submit", event => {
   if (!location) return
   void act("add", "market_add_source", { location }, {
     timeout: 300000,
-    progress: "正在拉取市场清单（Git 源需要克隆，请稍候）…",
+    progress: "正在拉取市场清单，请稍候…",
     success: "市场源已添加。",
   }).then(ok => {
     if (ok) {
@@ -807,7 +809,7 @@ function receive(event) {
     try {
       applySnapshot(message.params?.structuredContent)
       render()
-      setStatus("已同步市场数据")
+      if (!showingInstallHint) setStatus("已同步市场数据")
     } catch (error) {
       setStatus(error.message, true)
     }
@@ -847,7 +849,7 @@ if (window.parent === window) {
 } else {
   request("ui/initialize", {
     protocolVersion: "2026-01-26",
-    appInfo: { name: "plugin-market", version: "0.3.7" },
+    appInfo: { name: "plugin-market", version: "0.3.8" },
     appCapabilities: { availableDisplayModes: ["fullscreen"] },
   }, 15000).then(result => {
     if (closed) return

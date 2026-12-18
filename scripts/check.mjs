@@ -26,7 +26,7 @@ else {
 JSON.parse(await readFile(path.join(root, "package.json"), "utf8"))
 ok("package.json 有效")
 
-for (const file of ["server.mjs", "app.html", "app.js", "README.md", "scripts/smoke.mjs"]) {
+for (const file of ["command-metadata.mjs", "github.mjs", "server.mjs", "app.html", "app.js", "README.md", "scripts/smoke.mjs"]) {
   if (!existsSync(path.join(root, file))) problems.push(`缺少文件：${file}`)
 }
 ok("必需文件齐全")
@@ -37,7 +37,7 @@ const appJs = await readFile(path.join(root, "app.js"), "utf8")
 if (appJs.includes("</script")) problems.push("app.js: 不能包含 </script 字面量")
 ok("页面资源有效")
 
-for (const file of ["server.mjs", "app.js", "scripts/smoke.mjs", "scripts/check.mjs"]) {
+for (const file of ["command-metadata.mjs", "github.mjs", "server.mjs", "app.js", "scripts/smoke.mjs", "scripts/check.mjs"]) {
   try {
     execFileSync(process.execPath, ["--check", path.join(root, file)], { stdio: "pipe" })
   } catch (error) {

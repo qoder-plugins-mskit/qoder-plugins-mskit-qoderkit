@@ -60,6 +60,7 @@ async function setupFixtures() {
   }, null, 2))
   await mkdir(path.join(marketDir, "plugins", "demo-claude", "commands"), { recursive: true })
   await writeFile(path.join(marketDir, "plugins", "demo-claude", "commands", "hello.md"), "# hello\n")
+  await writeFile(path.join(marketDir, "plugins", "demo-claude", "commands", "export.md"), "---\r\ndescription: Export: contacts\r\nargument-hint: [公司名称]\r\n---\r\n$ARGUMENTS\r\n")
 
   await mkdir(configDir, { recursive: true })
   await writeFile(path.join(configDir, "settings.json"), `{
@@ -70,8 +71,9 @@ async function setupFixtures() {
 `)
 }
 
-function startServer() {
-  const child = spawn(process.execPath, [serverPath], {
+function startServer(noGit = false) {
+  const preload = noGit ? ["--import", new URL("./mock-github.mjs", import.meta.url).href] : []
+  const child = spawn(process.execPath, [...preload, serverPath], {
     env: { ...process.env, PLUGIN_MARKET_DATA_DIR: dataDir, PLUGIN_MARKET_CONFIG_DIR: configDir },
     stdio: ["pipe", "pipe", "pipe"],
   })
@@ -123,11 +125,12 @@ try {
   await setupFixtures()
   const { child, call } = startServer()
   try {
-    const init = await call("initialize", {
+    const initialize = {
       protocolVersion: "2025-11-25",
       capabilities: { extensions: { "io.modelcontextprotocol/ui": { mimeTypes: ["text/html;profile=mcp-app"] } } },
       clientInfo: { name: "smoke", version: "0.0.0" },
-    })
+    }
+    const init = await call("initialize", initialize)
     assert.equal(init.result.serverInfo.name, "mskit-mcp-qoderkit")
     pass("initialize 握手成功")
 
@@ -185,6 +188,8 @@ try {
     assert.equal(installedManifest.name, "demo-claude")
     assert.equal(installedManifest.version, "1.2.3")
     assert.ok(existsSync(path.join(configDir, "plugins", "cache", "local", "demo-claude", "1.2.3", "commands", "hello.md")))
+    const exported = await readFile(path.join(configDir, "plugins", "cache", "local", "demo-claude", "1.2.3", "commands", "export.md"), "utf8")
+    assert.equal(exported, '---\r\ndescription: "Export: contacts"\r\nargument-hint: "[公司名称]"\r\n---\r\n$ARGUMENTS\r\n')
     const registration = JSON.parse(await readFile(path.join(configDir, "plugins", "installed_plugins_v2.json"), "utf8"))
     assert.equal(registration.plugins["demo-claude@local"][0].version, "1.2.3")
     assert.equal(registration.plugins["demo-claude@local"][0].scope, "user")
@@ -242,6 +247,29 @@ try {
     assert.ok(remove.structuredContent.installed.some(item => item.name === "demo-qoder"))
     pass("市场源移除后已安装插件保留")
 
+    const offline = startServer(true)
+    try {
+      await offline.call("initialize", initialize)
+      const invoke = async (name, args) => {
+        const result = await toolCall(offline.call, name, args)
+        assert.ok(!result.isError, result.content?.[0]?.text)
+        return result.structuredContent
+      }
+      const added = await invoke("market_add_source", { location: "demo/market#feature/test" })
+      assert.equal(added.environment.gitVersion, null)
+      const id = added.sources[0].id
+      await invoke("market_refresh", { sourceId: id })
+      pass("无 Git 环境添加和刷新 GitHub 分支")
+      const failed = await toolCall(offline.call, "market_refresh", { sourceId: id })
+      assert.ok(failed.isError)
+      for (const pluginName of ["relative-demo", "external-demo"]) {
+        const installed = await invoke("plugin_install", { sourceId: id, pluginName })
+        assert.ok(installed.installed.some(item => item.name === pluginName))
+      }
+      pass("归档越界时刷新失败，旧缓存仍可安装相对目录和独立仓库插件")
+    } finally {
+      offline.child.kill()
+    }
     console.log("\n✔ 冒烟测试全部通过")
   } finally {
     child.kill()

@@ -1,3 +1,5 @@
+import { downloadGithub } from "./github.mjs"
+import { normalizeCommands } from "./command-metadata.mjs"
 import { readFile, writeFile, mkdir, rm, cp, rename, stat, readdir } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import { execFile } from "node:child_process"
@@ -196,8 +198,8 @@ async function readJsonMaybe(file) {
   }
 }
 
-async function readMarket(source) {
-  const root0 = await marketRootOf(source)
+async function readMarket(source, stagedRoot) {
+  const root0 = stagedRoot || await marketRootOf(source)
   let root = root0
   if (source.subPath) root = resolveInside(root0, source.subPath)
   const manifestPath = path.join(root, ".claude-plugin", "marketplace.json")
@@ -562,7 +564,7 @@ async function buildSnapshot() {
         }
       }
       let commitVersions = new Map()
-      if (source.kind === "git" && relMap.size) {
+      if (gitVersion && source.kind === "git" && !source.archiveCommit && relMap.size) {
         try {
           commitVersions = await subtreeVersions(await marketRootOf(source), source.subPath || "", relMap)
         } catch {
@@ -570,7 +572,7 @@ async function buildSnapshot() {
         }
       }
       for (const plugin of market.plugins) {
-        const fallbackCommit = commitVersions.get(plugin.name) || null
+        const fallbackCommit = commitVersions.get(plugin.name) || (relMap.has(plugin.name) && source.archiveCommit?.slice(0, 12)) || null
         plugins.push({
           key: source.id + "::" + plugin.name,
           sourceId: source.id,
@@ -653,8 +655,12 @@ function errorResult(message) {
 // ---- git operations ----
 async function cloneMarket(source) {
   const git = await gitProbe()
-  if (!git) throw new Error("未检测到 Git。请安装 Git，或改用本地目录作为市场源")
   const dir = path.join(marketCacheDir, source.id)
+  if (!git) {
+    source.archiveCommit = await downloadGithub(source.location, source.ref, dir, root => readMarket(source, root))
+    return
+  }
+  delete source.archiveCommit
   await rm(dir, { recursive: true, force: true })
   await mkdir(path.dirname(dir), { recursive: true })
   const args = ["clone", "--depth", "1"]
@@ -668,7 +674,7 @@ async function cloneMarket(source) {
 }
 async function updateMarket(source) {
   const git = await gitProbe()
-  if (!git) throw new Error("未检测到 Git")
+  if (!git) return cloneMarket(source)
   const dir = path.join(marketCacheDir, source.id)
   if (!existsSync(path.join(dir, ".git"))) {
     await cloneMarket(source)
@@ -691,6 +697,10 @@ async function materializePluginDir(source, market, plugin) {
   if (url.startsWith("-")) throw new Error("无效的仓库地址")
   const key = createHash("sha1").update([source.id, plugin.name, url, src.path || ""].join("|")).digest("hex").slice(0, 12)
   const dir = path.join(pluginRepoCacheDir, key)
+  if (!(await gitProbe())) {
+    plugin.archiveCommit = await downloadGithub(url, src.ref, dir, null, src.sha)
+    return src.kind === "git-subdir" ? resolveInside(dir, src.path) : dir
+  }
   await rm(dir, { recursive: true, force: true })
   await mkdir(path.dirname(dir), { recursive: true })
   if (src.sha) {
@@ -722,6 +732,9 @@ async function materializePluginDir(source, market, plugin) {
 }
 
 async function deriveCommitVersion(source, market, plugin, pluginDir) {
+  const commit = plugin.src.kind === "relative" ? source.archiveCommit : plugin.archiveCommit
+  if (commit) return commit.slice(0, 12)
+  if (!(await gitProbe())) return null
   try {
     if (plugin.src.kind === "relative" && source.kind === "git") {
       let rel = path.posix.normalize(plugin.src.relPath.replace(/\\/g, "/")).replace(/^\.\//, "")
@@ -755,9 +768,6 @@ async function addSource(args) {
   if (parsed.kind === "local") {
     const info = await stat(parsed.location).catch(() => null)
     if (!info || !info.isDirectory()) throw new Error("本地目录不存在： " + parsed.location)
-  } else {
-    const git = await gitProbe()
-    if (!git) throw new Error("未检测到 Git。请安装 Git （git --version），或改用本地目录作为市场源")
   }
   const id = sourceIdOf(parsed.kind, parsed.location, subPath, parsed.ref)
   if (state.sources.some(source => source.id === id)) throw new Error("该市场源已存在，请直接刷新")
@@ -885,6 +895,7 @@ async function installPlugin(args) {
   await rm(dst, { recursive: true, force: true })
   await mkdir(path.dirname(dst), { recursive: true })
   await cp(srcDir, dst, { recursive: true, filter: file => path.basename(file) !== ".git" })
+  await normalizeCommands(dst)
   const hasQoderManifest = existsSync(path.join(dst, ".qoder-plugin", "plugin.json"))
   if (hasQoderManifest) {
     const installedManifestPath = path.join(dst, ".qoder-plugin", "plugin.json")
@@ -1121,7 +1132,7 @@ async function handle(request) {
         return reply({ id, result: {
           protocolVersion: ["2024-11-05", "2025-03-26", "2025-06-18", "2025-11-25"].includes(params.protocolVersion) ? params.protocolVersion : "2025-11-25",
           capabilities: { tools: {}, resources: {} },
-          serverInfo: { name: "mskit-mcp-qoderkit", version: "0.1.0" },
+          serverInfo: { name: "mskit-mcp-qoderkit", version: "0.3.8" },
         } })
       }
       case "ping":
